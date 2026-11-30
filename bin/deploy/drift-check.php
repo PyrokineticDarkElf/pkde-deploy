@@ -496,6 +496,11 @@ function pkde_drift_evaluate(array $f): array
         $cmp('No absolute symlinks under deploy/<env> (20i blocks them)', $f['absolute_symlinks'] === [], 'absolute: ' . implode('; ', array_slice($f['absolute_symlinks'], 0, 6)) . ': activate the release again (activate-release.sh, pkde-deploy 2026.11.19.10, 2026.11.27.1 or later make every link relative)');
     }
 
+    // Acorn's cached config in shared storage names the release it was made in: a pruned release breaks every request. Only when the facts carry the key.
+    if (is_array($f['acorn_cache_stale'] ?? null)) {
+        $cmp('Acorn config cache points at the active release (or none)', $f['acorn_cache_stale'] === [], 'stale: ' . implode('; ', array_slice($f['acorn_cache_stale'], 0, 6)) . ': delete the files in the shared Acorn storage framework/cache folder (rm, not acorn optimize:clear); activating a release with this version of activate-release.sh does it');
+    }
+
     // The environment as .env declares it (bp): a .env split between environments (a production WP_ENV with a staging
     // DISALLOW_INDEXING, or a staging file copied to production) looks clean row by row. Only when the facts carry WP_ENV.
     if (array_key_exists('wp_env', $f)) {
@@ -1100,6 +1105,51 @@ function pkde_drift_absolute_symlinks(string $base): array
     return $found;
 }
 
+/**
+ * Acorn's cached bootstrap files in a shared storage folder (ACORN_STORAGE_PATH, else <base>/shared/acorn-storage) that name a release other than the one running, or one
+ * that is gone: they hold the absolute paths of the release that wrote them, and once that release is pruned every request of every release fails ("View [layouts.app] not
+ * found", a site staging, 2026-11-30). Null off a deploy layout; an empty list when the site keeps no shared cache. Read only.
+ *
+ * @return list<string>|null "<file> -> release <name>"
+ */
+function pkde_drift_acorn_cache(string $abspath, ?string $storage = null): ?array
+{
+    $base = pkde_drift_deploy_base($abspath);
+    $core = realpath(rtrim($abspath, '/'));
+
+    if ($base === null || $core === false) {
+        return null;
+    }
+
+    $active = basename(dirname($core, 2));
+    $storage ??= (string) (function_exists('pkde_env_setting') ? pkde_env_setting('ACORN_STORAGE_PATH') : getenv('ACORN_STORAGE_PATH'));
+
+    if ($storage === '' || ! str_starts_with($storage, '/')) {
+        $storage = $base . '/shared/acorn-storage';
+    }
+
+    $found = [];
+
+    foreach (array_merge(
+        array_map(fn($n) => "$storage/framework/cache/$n.php", ['config', 'packages', 'services', 'events']),
+        glob("$storage/framework/cache/routes-*.php") ?: [],
+    ) as $file) {
+        if (! is_file($file)) {
+            continue;
+        }
+
+        preg_match_all('#/releases/([^/\'"\\\\]+)#', (string) file_get_contents($file), $m);
+
+        foreach (array_unique($m[1]) as $name) {
+            if ($name !== $active || ! is_dir("$base/releases/$name")) {
+                $found[] = basename($file) . ' -> release ' . $name;
+            }
+        }
+    }
+
+    return $found;
+}
+
 /** The deploy base the running site lives under (<base>/releases/<id>/web/wp/), or null on a machine that is not laid out that way (local development). */
 function pkde_drift_deploy_base(string $abspath): ?string
 {
@@ -1315,6 +1365,7 @@ function pkde_drift_collect(): array
         'env' => wp_get_environment_type(),
         'wp_env' => $const('WP_ENV'),
         'absolute_symlinks' => pkde_drift_deploy_base(ABSPATH) === null ? null : pkde_drift_absolute_symlinks((string) pkde_drift_deploy_base(ABSPATH)),
+        'acorn_cache_stale' => pkde_drift_acorn_cache(ABSPATH),
         'disallow_indexing' => defined('DISALLOW_INDEXING') && DISALLOW_INDEXING,
         'staging_mail_to' => $const('STAGING_MAIL_TO') !== '' || trim((string) getenv('STAGING_MAIL_TO')) !== '',
         'admin_email' => (string) get_option('admin_email'),
