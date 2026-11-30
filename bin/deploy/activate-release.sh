@@ -55,6 +55,8 @@
 set -euo pipefail
 
 BASE="${1:?usage: activate-release.sh <base_path> <release_timestamp> [keep_count] [all|activate|post]}"
+# No double slashes or trailing slash in the base ("<home>//deploy/staging" made a link target with a double slash).
+BASE="$(printf '%s' "$BASE" | sed 's#//*#/#g; s#\(.\)/$#\1#')"
 RELEASE="${2:?usage: activate-release.sh <base_path> <release_timestamp> [keep_count] [all|activate|post]}"
 KEEP="${3:-5}"
 # One run does everything ("all", the default, also what a manual rollback uses). The deploy workflow runs it as TWO separate
@@ -89,6 +91,10 @@ stage() { echo "[+${SECONDS}s] $*"; }
 RELEASE_DIR="$BASE/releases/$RELEASE"
 SHARED_DIR="$BASE/shared"
 CURRENT_LINK="$BASE/current"
+# Every symlink this script makes is RELATIVE (ln -r: the target is written relative to the link's own folder). 20i blocks absolute symlinks (they answer 403), and a
+# relative link survives the account being moved. `ln -r` needs GNU coreutils 8.16 or later, which 20i has; every link is re-made on every activation, a rollback included,
+# so a release that was deployed with absolute links is repaired when it is activated again.
+rel_ln() { ln -snr "$1" "$2"; }
 # WP-CLI: WP_CLI from the environment wins; otherwise ~/bin/wp (older 20i packages), else the system
 # install at /usr/local/bin/wp (a newer package has no ~/bin).
 if [ -z "${WP_CLI:-}" ]; then
@@ -135,6 +141,47 @@ if [ -L "$CURRENT_LINK" ]; then
     fi
 fi
 
+# Acorn's cached bootstrap files (config, packages, services, events, routes) hold ABSOLUTE paths of the release that wrote them (the config's view.paths is
+# <base>/releases/<id>/.../resources/views). A site that keeps Acorn's storage in shared/ (ACORN_STORAGE_PATH in .env) hands that file to every release: once the
+# deploy prunes the release that wrote it, every request in every release fails with "View [layouts.app] not found" (a 500) and a rollback does not help (a site staging,
+# 2026-11-30). So the files are deleted (plain rm: `acorn optimize:clear` cannot run when the boot is broken) on every activation, a rollback included, BEFORE the
+# switch, and a site with shared storage gets no config, events or routes cache at all: a cache of one release has no place in storage that all releases share.
+acorn_storage_dir() { # prints the shared Acorn storage folder, or nothing when the site keeps it inside each release
+    local p
+    p="$(sed -n 's/^ACORN_STORAGE_PATH=//p' "$SHARED_DIR/.env" 2>/dev/null | tr -d "\"'\r" | tail -1)" || p=""
+    case "$p" in /*) ;; *) p="" ;; esac
+    if [ -z "$p" ] && [ -d "$SHARED_DIR/acorn-storage" ]; then p="$SHARED_DIR/acorn-storage"; fi
+    printf '%s' "$p"
+}
+acorn_cache_files() { # <storage dir>: the bootstrap cache files that exist there
+    local d="$1"
+    [ -n "$d" ] && [ -d "$d/framework/cache" ] || return 0
+    find "$d/framework/cache" -maxdepth 1 -type f \( -name config.php -o -name packages.php -o -name services.php -o -name events.php -o -name 'routes-*.php' \) -print
+}
+acorn_cache_remove() {
+    local d f
+    d="$(acorn_storage_dir)"
+    [ -n "$d" ] || return 0
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        rm -f "$f" && echo "Removed Acorn's cached $(basename "$f") from the shared storage (it holds the paths of the release that wrote it)"
+    done < <(acorn_cache_files "$d")
+}
+acorn_cache_check() { # WARN for a cached file that names a release other than the one just activated (or one that is gone)
+    local d f names n
+    d="$(acorn_storage_dir)"
+    [ -n "$d" ] || return 0
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        names="$(grep -aoE '/releases/[^/"'"'"'\\]+' "$f" 2>/dev/null | sed 's#^/releases/##' | sort -u || true)"
+        for n in $names; do
+            if [ "$n" != "$RELEASE" ]; then
+                echo "WARN: Acorn's cached $(basename "$f") in the shared storage points at release $n, not at the active release $RELEASE: remove it ($f); every request can fail once $n is pruned" >&2
+            fi
+        done
+    done < <(acorn_cache_files "$d")
+}
+
 if [ "$MODE" != post ]; then   # ---- the activation part (modes all and activate) ----
 
 # seed_shared_dir <name> [rsync-args...]
@@ -178,7 +225,7 @@ seed_shared_dir languages
 
 # --- link shared resources into this release ---
 rm -f "$RELEASE_DIR/.env"
-ln -s "$SHARED_DIR/.env" "$RELEASE_DIR/.env"
+rel_ln "$SHARED_DIR/.env" "$RELEASE_DIR/.env"
 
 # opcache.revalidate_path=1 (TPL-172). 20i's PHP-FPM runs OPcache with revalidate_path off: a script cached under the UNRESOLVED path (current/web/index.php)
 # keeps its bytecode, and that bytecode has the OLD release's directory compiled in (__DIR__), so after the symlink switch the web PHP runs the previous release
@@ -215,13 +262,13 @@ if [ -f "$RELEASE_DIR/bin/deploy/waf-prepend.sh" ]; then
 fi
 
 rm -rf "$RELEASE_DIR/web/app/uploads"
-ln -s "$SHARED_DIR/uploads" "$RELEASE_DIR/web/app/uploads"
+rel_ln "$SHARED_DIR/uploads" "$RELEASE_DIR/web/app/uploads"
 
 # EWWW builds placeholder URLs from the content URL (/app/ewww/lazy/...), so the
 # folder has to be reachable over HTTP: a symlink under web/, not a path
 # constant to somewhere outside the docroot.
 rm -rf "$RELEASE_DIR/web/app/ewww"
-ln -s "$SHARED_DIR/ewww" "$RELEASE_DIR/web/app/ewww"
+rel_ln "$SHARED_DIR/ewww" "$RELEASE_DIR/web/app/ewww"
 
 # Translation packs are NOT symlinked into the release: a symlinked web/app/languages made WordPress's language upgrader fail
 # ("The destination directory already exists and could not be removed"). The kit's config/application.php sets WP_LANG_DIR to
@@ -247,7 +294,7 @@ if [ ! -f "$SHARED_DIR/.htaccess" ]; then
     cp "$RELEASE_DIR/web/.htaccess.dist" "$SHARED_DIR/.htaccess"
 fi
 rm -f "$RELEASE_DIR/web/.htaccess"
-ln -s "$SHARED_DIR/.htaccess" "$RELEASE_DIR/web/.htaccess"
+rel_ln "$SHARED_DIR/.htaccess" "$RELEASE_DIR/web/.htaccess"
 
 # drop-ins: W3TC writes advanced-cache.php / object-cache.php into web/app/ when
 # the page / object cache is switched on. They are generated and gitignored, so
@@ -265,13 +312,23 @@ if [ -n "$PREV_DIR" ]; then
     done
 fi
 
+# Acorn's cached bootstrap files in shared storage go BEFORE the switch (forward or rollback): none may name a release other than the one now live.
+acorn_cache_remove
+
 # --- atomic symlink swap ---
 # Build the new symlink under a temp name, then rename it over the old one.
 # Rename is atomic on the same filesystem, so there is no window where
 # `current` points at nothing or at a half-written target.
-ln -sfn "$RELEASE_DIR" "$CURRENT_LINK.tmp"
+rm -f "$CURRENT_LINK.tmp"
+rel_ln "$RELEASE_DIR" "$CURRENT_LINK.tmp"
 mv -Tf "$CURRENT_LINK.tmp" "$CURRENT_LINK"
-echo "Activated release $RELEASE -> $CURRENT_LINK"
+echo "Activated release $RELEASE -> $CURRENT_LINK ($(readlink "$CURRENT_LINK"))"
+# Nothing may be left that points at an absolute path: the links above and whatever the artifact itself carried (outside vendor/ and the WordPress core folder).
+ABSOLUTE_LINKS="$(find "$CURRENT_LINK/" -maxdepth 5 \( -path "*/vendor" -o -path "*/web/wp" -o -path "*/node_modules" \) -prune -o -type l -lname '/*' -print 2>/dev/null | head -20)" || ABSOLUTE_LINKS=""
+if [ -n "$ABSOLUTE_LINKS" ]; then
+    echo "WARN: absolute symlinks in the release (20i blocks them, a package answers 403):" >&2
+    echo "$ABSOLUTE_LINKS" | sed 's/^/  /' >&2
+fi
 
 # --- reset the WEB opcache: the symlink switch alone does not make PHP run the new code ---
 # 20i's PHP-FPM runs with opcache on and revalidate_path=0, so scripts cached under the UNRESOLVED path
@@ -858,9 +915,19 @@ if [ -f "$WP_CLI" ]; then
     fi
 
     # Acorn's own caches (config, events, views) for the new release, when the theme has Acorn: its WP-CLI command exists only then.
+    # With Acorn's storage in shared/ the config, events and routes caches are NOT built (see acorn_storage_dir above): they hold the paths of one release; only the view
+    # cache is, which keeps no such paths. A site with the storage inside each release keeps the full `optimize` (the cache dies with the release).
     if wp_run cli has-command acorn >/dev/null 2>&1; then
-        run_wp acorn optimize
+        acorn_cache_remove
+        run_wp acorn optimize:clear
+        if [ -n "$(acorn_storage_dir)" ]; then
+            run_wp acorn view:cache
+        else
+            run_wp acorn optimize
+        fi
+        acorn_cache_remove
     fi
+    acorn_cache_check
 
     # Warm the page cache: a release starts with an empty one (web/app/cache is per release), so W3 Total Cache's preloader fetches
     # the first pages of its sitemap now instead of leaving them to the first visitors. Only when W3TC is active AND a preloader

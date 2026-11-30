@@ -791,3 +791,63 @@ it('reports which CF7 forms carry a lookup key, and fails only a key a theme fil
     $facts['cf7_active'] = false;
     expect(pkdeStatuses($facts))->not->toHaveKey('CF7 forms with a lookup key (_pkde_form_key)');
 });
+
+it('fails when Acorn\'s cached config in shared storage names a release other than the active one, or one that is gone', function () {
+    $base = sys_get_temp_dir() . '/pkde-acorn-' . bin2hex(random_bytes(4));
+    mkdir("$base/releases/R2/web/wp", 0777, true);
+    mkdir("$base/releases/R3", 0777, true);
+    $cache = "$base/shared/acorn-storage/framework/cache";
+    mkdir($cache, 0777, true);
+    $abspath = "$base/releases/R2/web/wp/";
+
+    expect(pkde_drift_acorn_cache($abspath))->toBe([]); // no cache files at all
+
+    file_put_contents("$cache/config.php", "<?php return ['view' => ['paths' => ['$base/releases/R2/resources/views']]];");
+    expect(pkde_drift_acorn_cache($abspath))->toBe([]); // names the active release
+
+    file_put_contents("$cache/config.php", "<?php return ['view' => ['paths' => ['$base/releases/R1/resources/views']]];");
+    file_put_contents("$cache/routes-v7.php", "<?php return '$base/releases/R3/x';");
+    expect(pkde_drift_acorn_cache($abspath))->toBe(['config.php -> release R1', 'routes-v7.php -> release R3']);
+
+    expect(pkde_drift_acorn_cache($abspath, "$base/elsewhere"))->toBe([]) // another storage folder
+        ->and(pkde_drift_acorn_cache('/not/a/deploy/layout/web/wp/'))->toBeNull();
+
+    $facts = pkdeGoodFacts();
+    $facts['acorn_cache_stale'] = ['config.php -> release R1'];
+    expect(pkdeStatuses($facts)['Acorn config cache points at the active release (or none)'])->toBe('FAIL');
+    $facts['acorn_cache_stale'] = [];
+    expect(pkdeStatuses($facts)['Acorn config cache points at the active release (or none)'])->toBe('PASS');
+    $facts['acorn_cache_stale'] = null;
+    expect(pkdeStatuses($facts))->not->toHaveKey('Acorn config cache points at the active release (or none)');
+});
+
+it('fails when a symlink under deploy/<env> points at an absolute path, and passes when every link is relative', function () {
+    $base = sys_get_temp_dir() . '/pkde-drift-links-' . bin2hex(random_bytes(4));
+    mkdir("$base/releases/R1/web/app", 0777, true);
+    mkdir("$base/releases/R1/web/wp", 0777, true);
+    mkdir("$base/releases/R1/vendor/x", 0777, true);
+    mkdir("$base/shared/uploads", 0777, true);
+    file_put_contents("$base/shared/.env", "WP_ENV=production\n");
+    symlink('releases/R1', "$base/current");
+    symlink('../shared/.env', "$base/releases/R1/.env");
+    symlink('../../../shared/uploads', "$base/releases/R1/web/app/uploads");
+    symlink('/somewhere/else', "$base/releases/R1/vendor/x/ignored-in-vendor");
+
+    expect(pkde_drift_absolute_symlinks($base))->toBe([])
+        ->and(pkde_drift_deploy_base("$base/releases/R1/web/wp/"))->toBe(realpath($base));
+
+    symlink("$base/shared/.env", "$base/releases/R1/web/.htaccess");
+    unlink("$base/current");
+    symlink("$base/releases/R1", "$base/current");
+    $found = pkde_drift_absolute_symlinks($base);
+
+    expect($found)->toHaveCount(2)->and($found[0])->toStartWith('current -> /')->and($found[1])->toStartWith('releases/R1/web/.htaccess -> /');
+
+    $facts = pkdeGoodFacts();
+    $facts['absolute_symlinks'] = $found;
+    expect(pkdeStatuses($facts)['No absolute symlinks under deploy/<env> (20i blocks them)'])->toBe('FAIL');
+    $facts['absolute_symlinks'] = [];
+    expect(pkdeStatuses($facts)['No absolute symlinks under deploy/<env> (20i blocks them)'])->toBe('PASS');
+    $facts['absolute_symlinks'] = null;
+    expect(pkdeStatuses($facts))->not->toHaveKey('No absolute symlinks under deploy/<env> (20i blocks them)');
+});
