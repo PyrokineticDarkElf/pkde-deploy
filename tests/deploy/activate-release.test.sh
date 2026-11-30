@@ -38,7 +38,7 @@ case "\$*" in
   *"plugin is-active w3-total-cache"*) [ -f "$T/w3tc-active" ] || exit 1 ;;
   *"cli has-command acorn"*) [ -f "$T/acorn-yes" ] || exit 1 ;;
   *"acorn optimize:clear"*) ;;
-  *"acorn view:cache"*|*"acorn optimize"*) if [ -f "$T/acorn-writes-config" ]; then mkdir -p "\$PKDE_TEST_ACORN/framework/cache"; printf "<?php return ['x' => '/releases/%s/y'];" "\$(cat "$T/acorn-writes-config")" > "\$PKDE_TEST_ACORN/framework/cache/config.php"; fi ;;
+  *"acorn view:cache"*|*"acorn optimize"*) if [ -f "$T/acorn-fail" ]; then case "\$*" in *--debug*) echo "PHP Fatal error:  Uncaught Error: Class boom not found in /x/y.php:3" ;; esac; exit 1; fi; if [ -f "$T/acorn-writes-config" ]; then mkdir -p "\$PKDE_TEST_ACORN/framework/cache"; printf "<?php return ['x' => '/releases/%s/y'];" "\$(cat "$T/acorn-writes-config")" > "\$PKDE_TEST_ACORN/framework/cache/config.php"; fi ;;
   *"option get pgcache.prime.sitemap"*) [ -f "$T/w3tc-sitemap" ] && printf '%s\n' "https://example.com/sitemap_index.xml" ;;
   *pgcache_prime*) [ -f "$T/w3tc-prime-hang" ] && exec sleep 60; [ -f "$T/w3tc-prime-slow" ] && sleep 3 ;;
 esac
@@ -730,6 +730,10 @@ check "post-check: without Acorn's CLI a config cache that names another release
 touch $T/acorn-yes
 bash $S $BASE C3 2 post >$T/s23g.log 2>&1
 check "the post exec with Acorn present removes it, and the check then has nothing to say" "[ -z \"\$(ls -A $CACHE)\" ] && ! grep -q 'WARN: Acorn' $T/s23g.log"
+touch $T/acorn-fail
+bash $S $BASE C3 2 post >$T/s23i.log 2>&1; rc=$?
+check "a failing Acorn step: the WARN says the step printed nothing, then the --debug run prints the first error line in the same log, and the deploy goes on" "[ $rc -eq 0 ] && grep -q 'wp acorn view:cache failed (exit 1): it printed nothing' $T/s23i.log && grep -q 'Diagnosing the failed step: wp --debug acorn view:cache' $T/s23i.log && grep -q 'Fatal error:  Uncaught Error: Class boom not found' $T/s23i.log && grep -q 'Exec .post. finished' $T/s23i.log"
+rm -f $T/acorn-fail
 # a site with Acorn's storage inside each release keeps the full optimize
 BASE=$T/deploy/acornlocal; mkdir -p $BASE/shared; echo "WP_ENV=production" > $BASE/shared/.env
 mkrelease L1; : > $T/php83.log

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.11.27.3
+
+**Hotfix: a failing WP-CLI step in the post exec says why.** On bb `wp acorn optimize` exited 1 and printed nothing, so the deploy log held no cause. **Adopt:** every site, with its next deploy: bump the caller to this tag (it replaces 2026.11.27.2, which has the Acorn cache fix this one contains).
+- A step that prints nothing is reported as that ("it printed nothing", a PHP fatal with display_errors off prints nothing). A failed Acorn step is run once more with `--debug` and its last 15 lines are printed in the same log.
+- A WP-CLI step that failed with no output at all used to stop the post exec (the detail line was read from an empty file under `set -e`, so the cache warm-up, the languages and the clean-up never ran); it now carries on.
+- The activate-release test has a failing Acorn step: the WARN, the `--debug` lines in the log and the exec carrying on.
+
 ## 2026.11.27.2
 
 **Hotfix: Acorn's cached config can no longer outlive the release that wrote it.** `acorn optimize` wrote its config cache with the absolute paths of the release it ran in; on a site that keeps Acorn's storage in `shared/` (`ACORN_STORAGE_PATH`) that one file served every release, and once a deploy pruned the release that wrote it every request failed with "View [layouts.app] not found" (a 500); a rollback did not help. **Adopt:** every site, with its next deploy: bump the caller to this tag.
