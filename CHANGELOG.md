@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.11.19.11
+
+**Hotfix: Acorn's cached config can no longer outlive the release that wrote it.** The December line plus only this. `acorn optimize` wrote its config cache with the absolute paths of the release it ran in; on a site that keeps Acorn's storage in `shared/` (`ACORN_STORAGE_PATH`) that one file served every release, and once a deploy pruned the release that wrote it every request failed with "View [layouts.app] not found" (a 500); a rollback did not help. **Adopt:** every site on the December line, with its next deploy: bump the caller to this tag.
+- `activate-release.sh` deletes the cached bootstrap files (config, packages, services, events, routes) in the shared Acorn storage with a plain `rm` on every activation, a rollback included, before the switch, and again before and after the Acorn step of the post exec. With shared storage it builds only the view cache (`acorn view:cache`); a config, events or routes cache holds the paths of one release and has no place in storage all releases share. A site with Acorn's storage inside each release keeps the full `acorn optimize`.
+- A WARN after the post step names any cached file that still points at another release. `drift-check.php` has a FAIL row "Acorn config cache points at the active release (or none)". No cache survives an activation, so the prune cannot delete a release a cache points at.
+- The activate-release test replays the case: a cache written by release A, A pruned, a new release activated, a rollback to an older one.
+
 ## 2026.11.19.10
 
 **Hotfix, the December line (2026.11.19.9 plus only this): every symlink the deploy makes is relative.** 20i now blocks absolute symlinks on its shared platform (a package answers 403), and `activate-release.sh` made absolute ones (`current`, the release's `.env`, `uploads`, `ewww` and `.htaccess`) on every deploy. **Adopt:** every site on the December line, with its next deploy: bump the caller to this tag; the first activation repairs the links (they are re-made on every activation, a rollback included).

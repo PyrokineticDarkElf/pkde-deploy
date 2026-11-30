@@ -141,6 +141,47 @@ if [ -L "$CURRENT_LINK" ]; then
     fi
 fi
 
+# Acorn's cached bootstrap files (config, packages, services, events, routes) hold ABSOLUTE paths of the release that wrote them (the config's view.paths is
+# <base>/releases/<id>/.../resources/views). A site that keeps Acorn's storage in shared/ (ACORN_STORAGE_PATH in .env) hands that file to every release: once the
+# deploy prunes the release that wrote it, every request in every release fails with "View [layouts.app] not found" (a 500) and a rollback does not help (a site staging,
+# 2026-11-30). So the files are deleted (plain rm: `acorn optimize:clear` cannot run when the boot is broken) on every activation, a rollback included, BEFORE the
+# switch, and a site with shared storage gets no config, events or routes cache at all: a cache of one release has no place in storage that all releases share.
+acorn_storage_dir() { # prints the shared Acorn storage folder, or nothing when the site keeps it inside each release
+    local p
+    p="$(sed -n 's/^ACORN_STORAGE_PATH=//p' "$SHARED_DIR/.env" 2>/dev/null | tr -d "\"'\r" | tail -1)" || p=""
+    case "$p" in /*) ;; *) p="" ;; esac
+    if [ -z "$p" ] && [ -d "$SHARED_DIR/acorn-storage" ]; then p="$SHARED_DIR/acorn-storage"; fi
+    printf '%s' "$p"
+}
+acorn_cache_files() { # <storage dir>: the bootstrap cache files that exist there
+    local d="$1"
+    [ -n "$d" ] && [ -d "$d/framework/cache" ] || return 0
+    find "$d/framework/cache" -maxdepth 1 -type f \( -name config.php -o -name packages.php -o -name services.php -o -name events.php -o -name 'routes-*.php' \) -print
+}
+acorn_cache_remove() {
+    local d f
+    d="$(acorn_storage_dir)"
+    [ -n "$d" ] || return 0
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        rm -f "$f" && echo "Removed Acorn's cached $(basename "$f") from the shared storage (it holds the paths of the release that wrote it)"
+    done < <(acorn_cache_files "$d")
+}
+acorn_cache_check() { # WARN for a cached file that names a release other than the one just activated (or one that is gone)
+    local d f names n
+    d="$(acorn_storage_dir)"
+    [ -n "$d" ] || return 0
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        names="$(grep -aoE '/releases/[^/"'"'"'\\]+' "$f" 2>/dev/null | sed 's#^/releases/##' | sort -u || true)"
+        for n in $names; do
+            if [ "$n" != "$RELEASE" ]; then
+                echo "WARN: Acorn's cached $(basename "$f") in the shared storage points at release $n, not at the active release $RELEASE: remove it ($f); every request can fail once $n is pruned" >&2
+            fi
+        done
+    done < <(acorn_cache_files "$d")
+}
+
 if [ "$MODE" != post ]; then   # ---- the activation part (modes all and activate) ----
 
 # seed_shared_dir <name> [rsync-args...]
@@ -270,6 +311,9 @@ if [ -n "$PREV_DIR" ]; then
         fi
     done
 fi
+
+# Acorn's cached bootstrap files in shared storage go BEFORE the switch (forward or rollback): none may name a release other than the one now live.
+acorn_cache_remove
 
 # --- atomic symlink swap ---
 # Build the new symlink under a temp name, then rename it over the old one.
@@ -871,9 +915,19 @@ if [ -f "$WP_CLI" ]; then
     fi
 
     # Acorn's own caches (config, events, views) for the new release, when the theme has Acorn: its WP-CLI command exists only then.
+    # With Acorn's storage in shared/ the config, events and routes caches are NOT built (see acorn_storage_dir above): they hold the paths of one release; only the view
+    # cache is, which keeps no such paths. A site with the storage inside each release keeps the full `optimize` (the cache dies with the release).
     if wp_run cli has-command acorn >/dev/null 2>&1; then
-        run_wp acorn optimize
+        acorn_cache_remove
+        run_wp acorn optimize:clear
+        if [ -n "$(acorn_storage_dir)" ]; then
+            run_wp acorn view:cache
+        else
+            run_wp acorn optimize
+        fi
+        acorn_cache_remove
     fi
+    acorn_cache_check
 
     # Warm the page cache: a release starts with an empty one (web/app/cache is per release), so W3 Total Cache's preloader fetches
     # the first pages of its sitemap now instead of leaving them to the first visitors. Only when W3TC is active AND a preloader

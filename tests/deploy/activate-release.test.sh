@@ -37,6 +37,8 @@ case "\$*" in
   *"option get WPLANG"*) printf '%s' "\${PKDE_TEST_WPLANG:-}" ;;
   *"plugin is-active w3-total-cache"*) [ -f "$T/w3tc-active" ] || exit 1 ;;
   *"cli has-command acorn"*) [ -f "$T/acorn-yes" ] || exit 1 ;;
+  *"acorn optimize:clear"*) ;;
+  *"acorn view:cache"*|*"acorn optimize"*) if [ -f "$T/acorn-writes-config" ]; then mkdir -p "\$PKDE_TEST_ACORN/framework/cache"; printf "<?php return ['x' => '/releases/%s/y'];" "\$(cat "$T/acorn-writes-config")" > "\$PKDE_TEST_ACORN/framework/cache/config.php"; fi ;;
   *"option get pgcache.prime.sitemap"*) [ -f "$T/w3tc-sitemap" ] && printf '%s\n' "https://example.com/sitemap_index.xml" ;;
   *pgcache_prime*) [ -f "$T/w3tc-prime-hang" ] && exec sleep 60; [ -f "$T/w3tc-prime-slow" ] && sleep 3 ;;
 esac
@@ -667,6 +669,51 @@ check "rolling forward by name works with relative links" "[ \"\$(readlink -f $B
 mkrelease O3; ln -s /etc/hostname $BASE/releases/O3/web/app/stray-absolute-link
 bash $S $BASE O3 5 >$T/s22d.log 2>&1
 check "an absolute link that came in the artifact is reported (WARN, the release stays live)" "grep -q 'absolute symlinks in the release' $T/s22d.log && grep -q 'stray-absolute-link' $T/s22d.log && [ \"\$(readlink -f $BASE/current)\" = $BASE/releases/O3 ]"
+BASE=$OLD_BASE
+
+echo "=== Scenario 23: Acorn's cached config in SHARED storage never outlives the release that wrote it (a site staging, 2026-11-30) ==="
+OLD_BASE=$BASE; BASE=$T/deploy/acornshared; mkdir -p $BASE/shared/acorn-storage/framework/cache
+printf 'WP_ENV=production\nACORN_STORAGE_PATH=%s\n' "$BASE/shared/acorn-storage" > $BASE/shared/.env
+export PKDE_TEST_ACORN=$BASE/shared/acorn-storage
+CACHE=$BASE/shared/acorn-storage/framework/cache
+plant() { # <release>: a cache like the one `acorn optimize` wrote while that release was live
+  mkdir -p $CACHE
+  printf "<?php return ['view' => ['paths' => ['%s/releases/$1/resources/views']]];" "$BASE" > $CACHE/config.php
+  echo "<?php return [];" > $CACHE/packages.php; echo "<?php return [];" > $CACHE/services.php; echo "<?php return [];" > $CACHE/events.php; echo "<?php return [];" > $CACHE/routes-v7.php
+}
+touch $T/acorn-yes
+mk() { mkrelease $1; touch -d "2021-01-0${1#C} 00:00" $BASE/releases/$1; }   # the release names order by their mtime, which is what the prune goes by
+mk C1; bash $S $BASE C1 2 >$T/s23a.log 2>&1
+plant C1; mk C2
+: > $T/php83.log
+bash $S $BASE C2 2 >$T/s23b.log 2>&1; rc=$?
+check "forward: the cache of release C1 is gone after C2 is activated (config, packages, services, events, routes)" "[ $rc -eq 0 ] && [ -z \"\$(ls -A $CACHE)\" ]"
+check "forward: with shared storage only the view cache is built (no optimize, no config cache)" "grep -q 'acorn view:cache' $T/php83.log && ! grep -q 'acorn optimize\$' $T/php83.log && grep -q 'acorn optimize:clear' $T/php83.log"
+check "forward: the removal is by plain rm and said in the log" "grep -q \"Removed Acorn's cached config.php\" $T/s23b.log"
+plant C2; mk C3
+bash $S $BASE C3 2 >$T/s23c.log 2>&1
+check "the bb case: C1 pruned (keep 2), a stale cache made by C2 is cleared when C3 goes live, nothing points at a pruned release" "[ ! -d $BASE/releases/C1 ] && [ -z \"\$(ls -A $CACHE)\" ] && ! grep -q 'WARN: Acorn' $T/s23c.log"
+plant C1
+: > $T/php83.log
+bash $S $BASE previous 2 >$T/s23d.log 2>&1; rc=$?
+check "rollback: a cache that names a pruned release is removed before the switch" "[ $rc -eq 0 ] && [ \"\$(basename \$(readlink -f $BASE/current))\" = C2 ] && [ -z \"\$(ls -A $CACHE)\" ] && ! grep -q 'WARN: Acorn' $T/s23d.log"
+echo C9 > $T/acorn-writes-config
+bash $S $BASE C3 2 >$T/s23e.log 2>&1
+check "a cache the build itself leaves behind, naming another release, is removed again (shared storage never keeps one)" "[ -z \"\$(ls -A $CACHE)\" ]"
+rm -f $T/acorn-writes-config
+rm -f $T/acorn-yes
+plant C2
+bash $S $BASE C3 2 post >$T/s23f.log 2>&1
+check "post-check: without Acorn's CLI a config cache that names another release is a WARN naming the file and the release" "grep -q \"WARN: Acorn's cached config.php in the shared storage points at release C2, not at the active release C3\" $T/s23f.log"
+touch $T/acorn-yes
+bash $S $BASE C3 2 post >$T/s23g.log 2>&1
+check "the post exec with Acorn present removes it, and the check then has nothing to say" "[ -z \"\$(ls -A $CACHE)\" ] && ! grep -q 'WARN: Acorn' $T/s23g.log"
+# a site with Acorn's storage inside each release keeps the full optimize
+BASE=$T/deploy/acornlocal; mkdir -p $BASE/shared; echo "WP_ENV=production" > $BASE/shared/.env
+mkrelease L1; : > $T/php83.log
+bash $S $BASE L1 2 >$T/s23h.log 2>&1
+check "no shared Acorn storage: the full acorn optimize still runs, and view:cache alone does not" "grep -q 'acorn optimize\$' $T/php83.log && ! grep -q 'acorn view:cache' $T/php83.log"
+rm -f $T/acorn-yes; unset PKDE_TEST_ACORN
 BASE=$OLD_BASE
 
 echo; echo "RESULT: $pass passed, $fail failed"; exit $fail
