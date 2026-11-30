@@ -886,6 +886,7 @@ run_wp() { # <wp args...>
     # (exit 1)" said nothing about why). It is printed when the call ends.
     out="$(mktemp 2>/dev/null)" || out=/dev/null
     wp_run "$@" >"$out" 2>&1 || rc=$?
+    WP_RC=$rc
     [ "$out" = /dev/null ] || cat "$out"
     case "$rc" in
         0) ;;
@@ -893,13 +894,24 @@ run_wp() { # <wp args...>
         *)
             detail=""
             if [ "$out" != /dev/null ]; then
-                detail="$(grep -v '^[[:space:]]*$' "$out" | { grep -m1 -iE 'error|fatal|warning|failed|denied|memory' || true; } | cut -c1-300)"
+                detail="$(grep -v '^[[:space:]]*$' "$out" | { grep -m1 -iE 'error|fatal|warning|failed|denied|memory' || true; } | cut -c1-300)" || detail=""
                 [ -n "$detail" ] || detail="$(grep -v '^[[:space:]]*$' "$out" | head -1 | cut -c1-300 || true)"
+                [ -n "$detail" ] || detail="it printed nothing (a PHP fatal with display_errors off prints nothing)"
             fi
             echo "WARN: wp $* failed (exit $rc)${detail:+: $detail}" >&2
             ;;
     esac
     [ "$out" = /dev/null ] || rm -f "$out"
+    return 0
+}
+# An Acorn step that fails (a site's `acorn optimize` exited 1 and printed nothing, so the log held no cause) is run once more with --debug and the last lines are printed:
+# the first error line of the failure is in the log of the same deploy. Warn-only like run_wp.
+run_acorn() { # <acorn args...>
+    WP_RC=0
+    run_wp acorn "$@"
+    case "${WP_RC:-0}" in 0|124|137) return 0 ;; esac
+    echo "Diagnosing the failed step: wp --debug acorn $* (last lines)"
+    wp_run --debug acorn "$@" 2>&1 | grep -v '^[[:space:]]*$' | tail -15 | cut -c1-300 | sed 's/^/    | /' || true
     return 0
 }
 if [ -f "$WP_CLI" ]; then
@@ -919,11 +931,11 @@ if [ -f "$WP_CLI" ]; then
     # cache is, which keeps no such paths. A site with the storage inside each release keeps the full `optimize` (the cache dies with the release).
     if wp_run cli has-command acorn >/dev/null 2>&1; then
         acorn_cache_remove
-        run_wp acorn optimize:clear
+        run_acorn optimize:clear
         if [ -n "$(acorn_storage_dir)" ]; then
-            run_wp acorn view:cache
+            run_acorn view:cache
         else
-            run_wp acorn optimize
+            run_acorn optimize
         fi
         acorn_cache_remove
     fi
