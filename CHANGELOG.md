@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.11.27.4
+
+**Hotfix: the deploy step opens a fresh SSH connection for each phase.** 20i's gateway refuses a NEW remote command on an SSH connection older than about 60 seconds ("SSH onward connection unavailable; session closed"; seen in 11 deploy logs: a site whose build upload is slow was refused at the activation and at both retries, and the post steps were skipped on others). The deploy step used one connection for everything, and a retry reused it, so a retry could never succeed. **Adopt:** every site, with its next deploy (bb and tcs first): bump the package to this tag; nothing else changes.
+- `activate-release.sh` is copied BEFORE the build upload (on the first, young connection); the connection that carried the build is closed and the activation runs on a new one; the post steps run on another new one. Three connections in all, plus retries.
+- `retry` takes an optional `RETRY_BEFORE_RETRY` function (the step uses it to close the master), so a retry of a transport step also opens a fresh connection. The activation is still never retried.
+- `tests/deploy/ssh-mux.test.sh` imitates the gateway: a ForceCommand gate refuses a new command on a connection older than 3 s while the build upload takes 4 s. The previous script fails the test (the copy of `activate-release.sh` is refused three times); this one passes with three accepted connections and nothing refused. `retry.test.sh` covers the hook.
+- Nothing else is in this tag: it is 2026.11.27.3 plus this change.
+
 ## 2026.11.27.3
 
 **Hotfix: a failing WP-CLI step in the post exec says why.** On bb `wp acorn optimize` exited 1 and printed nothing, so the deploy log held no cause. **Adopt:** every site, with its next deploy: bump the caller to this tag (it replaces 2026.11.27.2, which has the Acorn cache fix this one contains).

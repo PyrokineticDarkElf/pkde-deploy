@@ -231,14 +231,19 @@ jobs:
           # minute instead of hanging. Only the transport is retried (idempotent: mkdir -p, rsync into the same
           # release directory, rsync of the activation script overwrites). The activation is NOT retried: a half-run activation needs a person.
           #
-          # One connection for the whole step: 20i's gateway resets under many short connections and refused the scp
-          # that follows the 3-4 minute rsync, so a retry just hit the same refusal. The mkdir ssh below becomes the
-          # master (ControlPersist keeps it alive in the background); rsync and the activation ride on it with no
-          # new handshake. ControlMaster=auto opens a fresh connection if the master has died. The trap closes it.
+          # A FRESH connection for each phase, never one for the whole step: 20i's gateway refuses a NEW remote command on an SSH connection
+          # older than about 60 seconds ("SSH onward connection unavailable; session closed"; 11 deploy logs, no exception), and a command that has
+          # already started keeps running. So the connection that carried the long build upload is closed and a new one opens for the activation, and
+          # again for the post steps; a retry of a transport step also opens a new one (RETRY_BEFORE_RETRY), because retrying on the connection that
+          # was refused meets the same refusal. Three connections plus retries, no more: the gateway also dislikes many short ones.
+          # The first ssh of a phase becomes that phase's master (ControlPersist keeps it alive in the background; rsync rides on it with no new
+          # handshake); ControlMaster=auto opens a new one if the master has died. The trap closes the last one.
           SSH_OPTS=(-o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20
             -o ControlMaster=auto -o ControlPath=~/.ssh/cm-%C -o ControlPersist=10m)
           mkdir -p ~/.ssh
-          trap 'ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" -O exit "$SSH_USER@$SSH_HOST" 2>/dev/null || true' EXIT
+          drop_master() { ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" -O exit "$SSH_USER@$SSH_HOST" 2>/dev/null || true; }
+          trap drop_master EXIT
+          export RETRY_BEFORE_RETRY=drop_master
           # The server's host key. Pinned when the caller passes <PROD|STAGING>_SSH_KNOWN_HOSTS (the output of `ssh-keyscan -p PORT HOST`
           # taken once from a trusted network): the connection then fails if the key differs. Without it the key is learned by
           # ssh-keyscan on this run (trust on first use, which a network attacker between the runner and the host could answer), and a
@@ -256,12 +261,14 @@ jobs:
             retry "ssh-keyscan" bash -c 'keys=$(ssh-keyscan -T 20 -p "$1" -H "$2") && [ -n "$keys" ] && echo "$keys" >> ~/.ssh/known_hosts' _ "$SSH_PORT" "$SSH_HOST"
           fi
           retry "Creating the release directory" ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "mkdir -p $DEPLOY_PATH/releases/$release"
-          retry "rsync of the build" rsync -az --delete -e "ssh ${SSH_OPTS[*]} -p $SSH_PORT" dist/ "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/releases/$release/"
-          # The file goes by rsync over the shell connection, exactly like the build above: no SFTP. scp now speaks SFTP (OpenSSH 9), which needs the
+          # The file goes by rsync over the shell connection, exactly like the build below: no SFTP. scp now speaks SFTP (OpenSSH 9), which needs the
           # server's SFTP subsystem and resolves the remote path its own way; on 20i it failed with "dest open ...: No such file or directory" while the
-          # mkdir and the rsync to the same folder worked. rsync's remote path is expanded by the same shell as mkdir's.
+          # mkdir and the rsync to the same folder worked. rsync's remote path is expanded by the same shell as mkdir's. It goes BEFORE the build, on the
+          # first connection, while that is young (the build upload takes minutes and the connection is too old for a new command after it).
           retry "Copying activate-release.sh" rsync -z -e "ssh ${SSH_OPTS[*]} -p $SSH_PORT" "$TOOLS/bin/deploy/activate-release.sh" "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/activate-release.sh"
-          # Two remote execs on the SAME connection (the ControlMaster above): the activation proper, then the post steps (flushes,
+          retry "rsync of the build" rsync -az --delete -e "ssh ${SSH_OPTS[*]} -p $SSH_PORT" dist/ "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/releases/$release/"
+          drop_master
+          # Two remote execs, each on its OWN new connection: the activation proper, then the post steps (flushes,
           # acorn optimize, cache warm-up, languages, background clean-up of pruned releases). 20i's gateway seems to close one exec
           # after about 5 to 6 minutes; each exec stays short, and each one's duration is logged so a drop shows which side it hit.
           t_activate=$(date +%s)
@@ -269,6 +276,7 @@ jobs:
           echo "Activation exec took $(( $(date +%s) - t_activate ))s"
           # The release is live after the first exec, so a failure here warns instead of failing the deploy: the post steps can be
           # re-run by hand (`activate-release.sh <base> <release> 5 post`).
+          drop_master
           t_post=$(date +%s)
           if ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "bash $DEPLOY_PATH/activate-release.sh $DEPLOY_PATH $release 5 post"; then
             echo "Post-steps exec took $(( $(date +%s) - t_post ))s"

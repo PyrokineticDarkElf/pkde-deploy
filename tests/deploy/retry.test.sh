@@ -29,5 +29,15 @@ check "gives up: calls" "$(cat "$T/n")" 3
 case "$out" in *"the rsync failed after 3 attempts"*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: error line missing: $out" ;; esac
 case "$out" in *secret-host*) fail=$((fail + 1)); echo "FAIL: command arguments leaked into the output" ;; *) pass=$((pass + 1)) ;; esac
 
+
+# RETRY_BEFORE_RETRY runs before each retry, never before the first try
+before() { echo x >> "$T/before"; }
+rm -f "$T/n" "$T/before"
+RETRY_BEFORE_RETRY=before retry "step" flaky 3 >/dev/null
+check "the before-retry hook ran twice (2 retries)" "$(wc -l < "$T/before" | tr -d ' ')" 2
+rm -f "$T/n" "$T/before"
+RETRY_BEFORE_RETRY=before retry "step" flaky 1 >/dev/null
+check "the before-retry hook did not run when the first try worked" "$(cat "$T/before" 2>/dev/null | wc -l | tr -d ' ')" 0
+
 echo "retry: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
