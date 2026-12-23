@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.11.27.6
+
+**The artifact check accepts both layouts of pkde/platform.** The merged platform (2026.12.23 and later) keeps the staging mail guard at `modules/mail/staging-mail-guard.php` and private-usernames at `modules/user-privacy/private-usernames/private-usernames.php`; the check required the old paths (`modules/staging-mail-guard.php`, `modules/private-usernames/private-usernames.php`), so a site on this workflow that took the new platform stopped at "artifact is missing". **Adopt:** every site that takes pkde-platform 2026.12.23 or later while calling this workflow (the new platform needs pkde-deploy 2026.11.27.6 or later); sites adopt this tag, not 2026.11.27.5.
+- `check-artifact.sh`: each of the two files must exist at the OLD or the NEW path; neither present still fails and names both paths.
+- `tests/deploy/assemble-artifact.test.sh`: the old layout, the new layout, a mixed layout, and each file missing at both paths.
+- Checked on a real artifact assembled from the template with pkde-platform 2026.12.23: this check passes it; 2026.11.27.5's check fails it ("artifact is missing ...").
+- Nothing else is in this tag: it is 2026.11.27.5 plus this change.
+
 ## 2026.11.27.5
 
 **Hotfix: a failed probe request no longer ends the activation after the symlink switch.** In `hit_all_workers` the best-effort extra probe requests are waited for with `wait $bg`, which returns the status of the LAST request; under `set -e` a failed last request ended the script right after the switch, so the shared `.htaccess` repair, the fresh render check, the prune and the rest of the activation never ran (the post exec then reported a half-done release). **Adopt:** every site, with its next deploy: bump the package to this tag; nothing else changes.

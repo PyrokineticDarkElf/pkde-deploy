@@ -59,6 +59,29 @@ ln -s ../uploads "$site/dist/web/app/relative-ok"
 (cd "$site" && bash "$REPO_ROOT/bin/deploy/check-artifact.sh" dist >/dev/null 2>&1); check "a relative symlink in the artifact is fine" "$?" 0
 rm "$site/dist/web/app/relative-ok"
 
+# the platform layout: the staging mail guard and private-usernames at the OLD path (fixture above) or the NEW merged one; neither present fails
+mp="$site/dist/web/app/mu-plugins/pkde-platform/modules"
+chk() { (cd "$site" && bash "$REPO_ROOT/bin/deploy/check-artifact.sh" dist > "$T/chk.out" 2>&1); echo $?; }
+mkdir -p "$mp/mail" "$mp/user-privacy/private-usernames"
+mv "$mp/staging-mail-guard.php" "$mp/mail/staging-mail-guard.php"
+mv "$mp/private-usernames/private-usernames.php" "$mp/user-privacy/private-usernames/private-usernames.php"
+check "the merged platform layout (both files at the new paths) passes" "$(chk)" 0
+mv "$mp/mail/staging-mail-guard.php" "$mp/staging-mail-guard.php"
+check "a mixed layout (mail guard old, private-usernames new) passes" "$(chk)" 0
+rm "$mp/staging-mail-guard.php"
+check "the staging mail guard missing at both paths fails" "$(chk)" 1
+out="$(cat "$T/chk.out")"
+case "$out" in *"staging-mail-guard.php"*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: the missing mail guard is not named: $out" ;; esac
+echo x > "$mp/mail/staging-mail-guard.php"
+rm "$mp/user-privacy/private-usernames/private-usernames.php"
+check "private-usernames missing at both paths fails" "$(chk)" 1
+out="$(cat "$T/chk.out")"
+case "$out" in *"private-usernames.php"*) pass=$((pass + 1)) ;; *) fail=$((fail + 1)); echo "FAIL: the missing private-usernames is not named: $out" ;; esac
+# back to the old layout for the rest of the test
+echo x > "$mp/private-usernames/private-usernames.php"; rm -f "$mp/mail/staging-mail-guard.php"; echo x > "$mp/staging-mail-guard.php"
+rmdir "$mp/mail" "$mp/user-privacy/private-usernames" "$mp/user-privacy" 2>/dev/null || true
+check "back to the old layout it passes again" "$(chk)" 0
+
 rm "$site/dist/web/app/plugins/wordfence/lib/.htaccess"
 out=$(cd "$site" && bash "$REPO_ROOT/bin/deploy/check-artifact.sh" dist 2>&1); status=$?
 check "check-artifact fails when a plugin .htaccess was dropped" "$status" 1

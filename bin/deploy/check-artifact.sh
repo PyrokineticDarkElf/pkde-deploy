@@ -101,9 +101,7 @@ required=(
     web/app/mu-plugins/bedrock-autoloader.php
     web/app/mu-plugins/bedrock-disallow-indexing
     web/app/mu-plugins/pkde-platform/pkde-platform.php
-    web/app/mu-plugins/pkde-platform/modules/staging-mail-guard.php
     web/app/themes/sage/vendor/pkde/sage-kit/src/KitServiceProvider.php
-    web/app/mu-plugins/pkde-platform/modules/private-usernames/private-usernames.php
     # the security modules every production site relies on (tcs audit): a platform bump that dropped one would otherwise ship
     web/app/mu-plugins/pkde-platform/modules/safe-svg.php
     web/app/mu-plugins/pkde-platform/modules/login-slug.php
@@ -119,6 +117,19 @@ done
 for p in "${required[@]}"; do
     if [ ! -e "$DIST/$p" ]; then
         echo "::error::artifact is missing $p"
+        fail=1
+    fi
+done
+
+# Two platform files exist at an OLD path (pkde/platform up to 2026.11.25) or a NEW one (the merged modules, 2026.12.23 and later); either is accepted, neither fails.
+either=(
+    "web/app/mu-plugins/pkde-platform/modules/staging-mail-guard.php|web/app/mu-plugins/pkde-platform/modules/mail/staging-mail-guard.php"
+    "web/app/mu-plugins/pkde-platform/modules/private-usernames/private-usernames.php|web/app/mu-plugins/pkde-platform/modules/user-privacy/private-usernames/private-usernames.php"
+)
+for pair in "${either[@]}"; do
+    old_path="${pair%%|*}"; new_path="${pair##*|}"
+    if [ ! -e "$DIST/$old_path" ] && [ ! -e "$DIST/$new_path" ]; then
+        echo "::error::artifact is missing $old_path (or, in the merged platform layout, $new_path)"
         fail=1
     fi
 done
