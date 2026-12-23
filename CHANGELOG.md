@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.11.19.13
+
+**Hotfix: a failed probe request no longer ends the activation after the symlink switch.** In `hit_all_workers` the best-effort extra probe requests are waited for with `wait $bg`, which returns the status of the LAST request; under `set -e` a failed last request ended the script right after the switch, so the shared `.htaccess` repair, the fresh render check, the prune and the rest of the activation never ran (the post exec then reported a half-done release). **Adopt:** every site, with its next deploy: bump the package to this tag; nothing else changes.
+- `wait $bg || true`: the extra hits stay best-effort; the run continues and the log is unchanged.
+- `tests/deploy/activate-release.test.sh` makes the last of the parallel probe requests fail (a 503): exit 0 and the fresh render check still runs. The previous script fails the test.
+- Nothing else is in this tag.
+
 ## 2026.11.19.12
 
 **Hotfix: a failing WP-CLI step in the post exec says why.** On bb `wp acorn optimize` exited 1 and printed nothing, so the deploy log held no cause. **Adopt:** every site on the December line, with its next deploy: bump the caller to this tag (it replaces 2026.11.19.11, which has the Acorn cache fix this one contains).
