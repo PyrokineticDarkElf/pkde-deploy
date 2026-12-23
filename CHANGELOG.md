@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.11.27.5
+
+**Hotfix: a failed probe request no longer ends the activation after the symlink switch.** In `hit_all_workers` the best-effort extra probe requests are waited for with `wait $bg`, which returns the status of the LAST request; under `set -e` a failed last request ended the script right after the switch, so the shared `.htaccess` repair, the fresh render check, the prune and the rest of the activation never ran (the post exec then reported a half-done release). **Adopt:** every site, with its next deploy: bump the package to this tag; nothing else changes.
+- `wait $bg || true`: the extra hits stay best-effort; the run continues and the log is unchanged.
+- `tests/deploy/activate-release.test.sh` makes the last of the parallel probe requests fail (a 503): exit 0 and the fresh render check still runs. The previous script fails the test.
+- Nothing else is in this tag.
+
 ## 2026.11.27.4
 
 **Hotfix: the deploy step opens a fresh SSH connection for each phase.** 20i's gateway refuses a NEW remote command on an SSH connection older than about 60 seconds ("SSH onward connection unavailable; session closed"; seen in 11 deploy logs: a site whose build upload is slow was refused at the activation and at both retries, and the post steps were skipped on others). The deploy step used one connection for everything, and a retry reused it, so a retry could never succeed. **Adopt:** every site, with its next deploy (bb and tcs first): bump the package to this tag; nothing else changes.
