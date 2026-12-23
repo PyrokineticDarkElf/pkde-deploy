@@ -186,6 +186,7 @@ case "\$(cat "$T/curl-mode")" in
   okinfo) printf 'ok %s\\npool=111 pid=%s reset=true sapi=fpm-fcgi php=8.3.1 host=web1 revalidate_path=0 revalidate_freq=10 validate_timestamps=1 restrict_api=- realpath_ttl=120\\n' "\$(basename "\$(readlink -f "$BASE/current")")" "\$\$" ;;
   twopools) printf 'ok %s\\npool=%s pid=%s reset=true sapi=fpm-fcgi php=8.3.1 host=web1 revalidate_path=0 revalidate_freq=10 validate_timestamps=1 restrict_api=- realpath_ttl=120\\n' "\$(basename "\$(readlink -f "$BASE/current")")" "\$((111 + (\$\$ % 2) * 111))" "\$\$" ;;
   resetfalse) printf 'ok %s\\npool=111 pid=%s reset=false sapi=fpm-fcgi php=8.3.1 host=web1 revalidate_path=0 revalidate_freq=10 validate_timestamps=1 restrict_api=/x realpath_ttl=120\\n' "\$(basename "\$(readlink -f "$BASE/current")")" "\$\$" ;;
+  lastfail) case "\$url" in *'&n=6') echo "curl: (22) The requested URL returned error: 503" >&2; exit 22;; esac; printf 'ok %s\\npool=111 pid=%s reset=true sapi=fpm-fcgi php=8.3.1 host=web1 revalidate_path=0 revalidate_freq=10 validate_timestamps=1 restrict_api=- realpath_ttl=120\\n' "\$(basename "\$(readlink -f "$BASE/current")")" "\$\$" ;;
   ok) echo "ok \$(basename "\$(readlink -f "$BASE/current")")" ;;
   wrongrel) echo "ok 19990101000000" ;;
   fail) echo "curl: (22) The requested URL returned error: 403" >&2; exit 22 ;;
@@ -264,6 +265,11 @@ check "two pools answering: counted and warned" "grep -q 'WARN: 2 different PHP 
 : > $T/curl.log; echo resetfalse > $T/curl-mode; mkrelease R32
 bash $S $BASE R32 5 >$T/s9h3.log 2>&1
 check "opcache_reset() returning false: warned that the reset did NOT happen" "grep -q 'opcache_reset() returned false in the web pool' $T/s9h3.log"
+
+# the last of the parallel probe requests fails: the extra hits are best-effort, so the activation goes on (a plain `wait` returns that request's status, and set -e ended the run after the switch)
+: > $T/curl.log; echo lastfail > $T/curl-mode; mkrelease R3F
+OPCACHE_EXTRA_HITS=6 OPCACHE_MAX_HITS=6 bash $S $BASE R3F 5 >$T/s9h4.log 2>&1; rc=$?
+check "the last parallel probe request failing does not end the activation: exit 0 and the fresh render check still runs" "[ $rc -eq 0 ] && grep -q 'Fresh render check' $T/s9h4.log"
 
 # the fresh render check
 echo ok > $T/curl-mode

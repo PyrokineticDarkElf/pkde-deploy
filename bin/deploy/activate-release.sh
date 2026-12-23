@@ -363,7 +363,7 @@ hit_all_workers() {
     done
     # wait for OUR requests only: a bare `wait` would also wait for any other background job of this run
     # shellcheck disable=SC2086
-    wait $bg
+    wait $bg || true # best-effort extra hits: `wait` returns the LAST request's status, and under set -e a failed one must not end the activation after the switch
     pids="$(cat "$out"/* 2>/dev/null | sed -n 's/^pool=[^ ]* pid=\([0-9]*\) .*/\1/p' | sort -u)"
     pools="$(cat "$out"/* 2>/dev/null | sed -n 's/^pool=\([^ ]*\) .*/\1/p' | sort -u)"
     rm -rf "$out"
