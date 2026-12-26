@@ -797,9 +797,11 @@ BASE=$OLD_BASE
 echo "=== Scenario 26: the list of absolute links is complete above 20 entries ==="
 OLD_BASE=$BASE; BASE=$T/deploy/links; mkdir -p $BASE/shared; echo "WP_ENV=production" > $BASE/shared/.env
 mkrelease A1
-for i in $(seq 1 25); do ln -s "/etc/hostname-$i" "$BASE/releases/A1/web/abs-link-$i"; done
+# enough links that find is still writing when head has its 20 lines (more than the pipe holds): then find ends with SIGPIPE
+pad=pad-pad-pad-pad-pad-pad-pad-pad-pad-pad-pad-pad
+for i in $(seq 1 2500); do ln -s "/etc/hostname-$i" "$BASE/releases/A1/web/abs-link-$i-$pad"; done
 bash $S $BASE A1 2 >$T/s26.log 2>&1
-check "25 absolute links: the warning is printed and lists 20 of them (the first 20)" "grep -q 'WARN: absolute symlinks in the release' $T/s26.log && [ \$(grep -c 'abs-link-' $T/s26.log) -eq 20 ]"
+check "2500 absolute links: the warning is printed and lists 20 of them (the first 20)" "grep -q 'WARN: absolute symlinks in the release' $T/s26.log && [ \$(grep -c 'abs-link-' $T/s26.log) -eq 20 ]"
 BASE=$OLD_BASE
 
 echo; echo "RESULT: $pass passed, $fail failed"; exit $fail
