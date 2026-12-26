@@ -75,6 +75,8 @@ env:
 jobs:
   build:
     runs-on: ${{ inputs.runs-on }}
+    # A hung rsync, ssh exec or activation must not hold the runner for GitHub's 360-minute default; the slowest successful deploy so far took under 20 minutes.
+    timeout-minutes: 40
     # No secrets here on purpose: job-level env is visible to every step, including `composer install` and `npm ci`
     # (dependency install scripts), and same-repo pull_request runs (Renovate's branches) get repository secrets. The deploy
     # secrets are passed only to the deploy steps below.
@@ -248,15 +250,16 @@ jobs:
           # taken once from a trusted network): the connection then fails if the key differs. Without it the key is learned by
           # ssh-keyscan on this run (trust on first use, which a network attacker between the runner and the host could answer), and a
           # warning says so. ssh-keyscan exits 0 even when it timed out and found nothing, so an empty answer counts as a failure.
+          kh_secret="$([ "${GITHUB_REF:-}" = refs/heads/main ] && echo PROD || echo STAGING)_SSH_KNOWN_HOSTS"
           if [ -n "${SSH_KNOWN_HOSTS:-}" ]; then
             printf '%s\n' "$SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
             SSH_OPTS+=(-o StrictHostKeyChecking=yes)
           else
             if [ "${REQUIRE_PINNED_HOST_KEY:-false}" = "true" ]; then
-              echo "::error::No ${GITHUB_REF_NAME} SSH_KNOWN_HOSTS secret and this caller sets require-pinned-host-key: store the output of ssh-keyscan as the secret (bin/deploy/push-gh-secrets.sh does it from the 1Password item)."
+              echo "::error::No $kh_secret secret and this caller sets require-pinned-host-key: store the output of ssh-keyscan as the secret (bin/deploy/push-gh-secrets.sh does it from the 1Password item)."
               exit 1
             fi
-            echo "::warning::No ${GITHUB_REF_NAME} SSH_KNOWN_HOSTS secret: the server's host key is learned by ssh-keyscan on every run (trust on first use). Store its output as the secret to pin it."
+            echo "::warning::No $kh_secret secret: the server's host key is learned by ssh-keyscan on every run (trust on first use). Store its output as the secret to pin it."
             # shellcheck disable=SC2016
             retry "ssh-keyscan" bash -c 'keys=$(ssh-keyscan -T 20 -p "$1" -H "$2") && [ -n "$keys" ] && echo "$keys" >> ~/.ssh/known_hosts' _ "$SSH_PORT" "$SSH_HOST"
           fi
@@ -275,11 +278,27 @@ jobs:
           ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "bash $DEPLOY_PATH/activate-release.sh $DEPLOY_PATH $release 5 activate"
           echo "Activation exec took $(( $(date +%s) - t_activate ))s"
           # The release is live after the first exec, so a failure here warns instead of failing the deploy: the post steps can be
-          # re-run by hand (`activate-release.sh <base> <release> 5 post`).
+          # re-run by hand (`activate-release.sh <base> <release> 5 post`). One exception: exit 3 is the script's own verdict, given at the END of the post exec (every other
+          # post step has run): the fresh render check found the home page answering 5xx (BROKEN SITE) or the web PHP still serving the previous release (STALE RELEASE).
+          # The release is live and nothing is rolled back here, but a person must look: that run ends red.
           drop_master
           t_post=$(date +%s)
-          if ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "bash $DEPLOY_PATH/activate-release.sh $DEPLOY_PATH $release 5 post"; then
+          post_cmd="bash $DEPLOY_PATH/activate-release.sh $DEPLOY_PATH $release 5 post"
+          post_rc=0
+          ssh "${SSH_OPTS[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "$post_cmd" || post_rc=$?
+          if [ "$post_rc" -eq 0 ]; then
             echo "Post-steps exec took $(( $(date +%s) - t_post ))s"
+          elif [ "$post_rc" -eq 3 ]; then
+            echo "::error::Release $release is live but the site is BROKEN or STALE (the post-steps exec exited 3 after $(( $(date +%s) - t_post ))s): read the BROKEN SITE / STALE RELEASE lines above, or step back: bash $DEPLOY_PATH/activate-release.sh $DEPLOY_PATH previous"
+            {
+              echo "### Deploy FAILED: broken site or stale release"
+              echo
+              echo "Release \`$release\` is live, but the fresh render check failed: the home page answers 5xx, or the web PHP still serves the previous release. The other post steps ran. Read the BROKEN SITE or STALE RELEASE lines in the log. To step back to the release before it:"
+              echo
+              echo "    bash $DEPLOY_PATH/activate-release.sh $DEPLOY_PATH previous"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            deploy_failed=1
           else
-            echo "::warning::The post-steps exec failed after $(( $(date +%s) - t_post ))s; release $release is live. Re-run: bash $DEPLOY_PATH/activate-release.sh $DEPLOY_PATH $release 5 post"
+            echo "::warning::The post-steps exec failed after $(( $(date +%s) - t_post ))s (exit $post_rc); release $release is live. Re-run: $post_cmd"
           fi
+          [ -z "${deploy_failed:-}" ] || exit 1

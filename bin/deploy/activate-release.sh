@@ -324,7 +324,7 @@ rel_ln "$RELEASE_DIR" "$CURRENT_LINK.tmp"
 mv -Tf "$CURRENT_LINK.tmp" "$CURRENT_LINK"
 echo "Activated release $RELEASE -> $CURRENT_LINK ($(readlink "$CURRENT_LINK"))"
 # Nothing may be left that points at an absolute path: the links above and whatever the artifact itself carried (outside vendor/ and the WordPress core folder).
-ABSOLUTE_LINKS="$(find "$CURRENT_LINK/" -maxdepth 5 \( -path "*/vendor" -o -path "*/web/wp" -o -path "*/node_modules" \) -prune -o -type l -lname '/*' -print 2>/dev/null | head -20)" || ABSOLUTE_LINKS=""
+ABSOLUTE_LINKS="$(find "$CURRENT_LINK/" -maxdepth 5 \( -path "*/vendor" -o -path "*/web/wp" -o -path "*/node_modules" \) -prune -o -type l -lname '/*' -print 2>/dev/null | head -20)" || true   # head closes the pipe above 20 entries and find ends with SIGPIPE: the list that was read is still the answer
 if [ -n "$ABSOLUTE_LINKS" ]; then
     echo "WARN: absolute symlinks in the release (20i blocks them, a package answers 403):" >&2
     echo "$ABSOLUTE_LINKS" | sed 's/^/  /' >&2
@@ -477,21 +477,21 @@ verify_fresh_render() {
         return 0
     fi
 
-    local gate code body_file="$(mktemp)" five=0
+    local gate code body_file="$(mktemp)" hdr_file="$(mktemp)" five=0
     gate="$(sed -n 's/^STAGING_GATE_AUTH=//p' "$SHARED_DIR/.env" 2>/dev/null | tr -d "\"'\r" | tail -1)" || gate=""
 
     while :; do
         # -w prints the status only; the gate's credentials go to curl on stdin as a config line (backslash and quote escaped), so they are on no command line
         if [ -n "$gate" ]; then
-            code="$(printf 'user = "%s"\n' "$(printf '%s' "$gate" | sed 's/\\/\\\\/g; s/"/\\"/g')" | curl --config - -sSL -o "$body_file" -w '%{http_code}' --max-time 30 -A 'pkde-deploy-fresh-render-check' "$url/?pkde-fresh-render=$token-$attempt" 2>/dev/null)" || code="000"
+            code="$(printf 'user = "%s"\n' "$(printf '%s' "$gate" | sed 's/\\/\\\\/g; s/"/\\"/g')" | curl --config - -sSL -o "$body_file" -D "$hdr_file" -w '%{http_code}' --max-time 30 -A 'pkde-deploy-fresh-render-check' "$url/?pkde-fresh-render=$token-$attempt" 2>/dev/null)" || code="000"
         else
-            code="$(curl -sSL -o "$body_file" -w '%{http_code}' --max-time 30 -A 'pkde-deploy-fresh-render-check' "$url/?pkde-fresh-render=$token-$attempt" 2>/dev/null)" || code="000"
+            code="$(curl -sSL -o "$body_file" -D "$hdr_file" -w '%{http_code}' --max-time 30 -A 'pkde-deploy-fresh-render-check' "$url/?pkde-fresh-render=$token-$attempt" 2>/dev/null)" || code="000"
         fi
         page="$(cat "$body_file" 2>/dev/null)"
         case "$code" in
             200) ;;
             401|403)
-                rm -f "$body_file"
+                rm -f "$body_file" "$hdr_file"
                 if [ -n "$gate" ]; then
                     echo "Fresh render check: skipped, the staging gate answered $code to the credentials in STAGING_GATE_AUTH (shared/.env): check them"
                 else
@@ -499,6 +499,14 @@ verify_fresh_render() {
                 fi
                 return 0 ;;
             5??)
+                # The platform's coming-soon gate (COMING_SOON=true, a staging site before launch) answers every visitor with a 503 that carries its own marker header; the
+                # gate of an older platform sends Retry-After: 86400 together with X-Robots-Tag: noindex. That is the gate working, not a broken site: nothing can be compared
+                # behind it. Retry-After alone is NOT enough (a host's 503 can carry it), and WordPress's own maintenance 503 says Retry-After: 600.
+                if [ "$code" = 503 ] && { grep -qiE '^x-pkde-coming-soon:' "$hdr_file" 2>/dev/null || { grep -qiE '^retry-after: *86400' "$hdr_file" 2>/dev/null && grep -qiE '^x-robots-tag:.*noindex' "$hdr_file" 2>/dev/null; }; }; then
+                    rm -f "$body_file" "$hdr_file"
+                    echo "Fresh render check: skipped: the site is behind the coming-soon gate (HTTP 503); it cannot be compared here"
+                    return 0
+                fi
                 # A 500 can be one worker that still holds the previous release's realpath cache (it answers fine a moment later: tcs staging). Look again a few times, with the
                 # opcache reset and a short pause, before calling the site broken.
                 if [ "$five" -lt "${PKDE_FRESH_RENDER_5XX_RETRIES:-3}" ]; then
@@ -509,7 +517,7 @@ verify_fresh_render() {
                     sleep "${PKDE_FRESH_RENDER_PAUSE:-5}"
                     continue
                 fi
-                rm -f "$body_file"
+                rm -f "$body_file" "$hdr_file"
                 echo "WARN: ================================================================" >&2
                 echo "WARN: BROKEN SITE: the home page of $url answers HTTP $code after release $RELEASE was activated." >&2
                 echo "WARN: the release is live; read the PHP error log, or roll back: bash $BASE/activate-release.sh $BASE previous" >&2
@@ -517,20 +525,20 @@ verify_fresh_render() {
                 [ "$mode" = fail ] && printf '%s\n%s\n' "$RELEASE" "http$code" > "$OPCACHE_STALE_MARKER"
                 return 0 ;;
             *)
-                rm -f "$body_file"
+                rm -f "$body_file" "$hdr_file"
                 echo "Fresh render check: not done, the home page could not be fetched (HTTP $code)" >&2
                 return 0 ;;
         esac
         served="$(printf '%s' "$page" | grep -o 'assets/app-[A-Za-z0-9_-]*\.css' | head -1)" || served=""
         served="${served##*/}"
         if [ -z "$served" ]; then
-            rm -f "$body_file"
+            rm -f "$body_file" "$hdr_file"
             echo "Fresh render check: not done, the page links no app-<hash>.css stylesheet"
             return 0
         fi
         [ "$five" -gt 0 ] && echo "WARN: the home page answered a 5xx $five time(s) and then answered 200: a PHP worker had not dropped the previous release's cache yet; it is fine now." >&2
         if [ "$served" = "$expected" ]; then
-            rm -f "$body_file"
+            rm -f "$body_file" "$hdr_file"
             echo "Fresh render check: the uncached home page links $served, as this release's manifest does"
             return 0
         fi
@@ -548,7 +556,7 @@ verify_fresh_render() {
     echo "WARN: check opcache.restrict_api / opcache.revalidate_path / realpath_cache_ttl and whether more than one PHP pool serves the site (see the Web PHP lines above)," >&2
     echo "WARN: restart PHP for the package in the My20i panel, then request the site and re-run this check by hand." >&2
     echo "WARN: ================================================================" >&2
-    rm -f "$body_file"
+    rm -f "$body_file" "$hdr_file"
     if [ "$mode" = fail ]; then
         printf '%s\n%s\n' "$RELEASE" "stale" > "$OPCACHE_STALE_MARKER"
     fi
@@ -619,8 +627,8 @@ if ! grep -q '# BEGIN Upload Hardening' "$HTACCESS"; then
 # BEGIN Upload Hardening
 <IfModule mod_rewrite.c>
 RewriteEngine On
-RewriteRule ^app/uploads/.*\.(?:php[0-9]?|phtml|phar)$ - [F,L]
-RewriteRule ^app/themes/[^/]+/.*\.php$ - [F,L]
+RewriteRule ^app/uploads/.*\.(?:php[0-9]?|phtml|phar)$ - [F,L,NC]
+RewriteRule ^app/themes/[^/]+/.*\.php$ - [F,L,NC]
 </IfModule>
 <IfModule mod_headers.c>
 <FilesMatch "\.svgz?$">
@@ -631,6 +639,11 @@ Header set Content-Security-Policy "default-src 'none'; img-src data:; style-src
 # END Upload Hardening
 EOF
     echo "Added the Upload Hardening block to $HTACCESS"
+elif awk '/# BEGIN Upload Hardening/{f=1} f && /^RewriteRule \^app\/(uploads|themes)\// && !/NC\]/ {bad=1} /# END Upload Hardening/{f=0} END{exit bad ? 0 : 1}' "$HTACCESS"; then
+    # A block written by an earlier release: its two rules gain NC (any letter case). Only those two lines change; the rest of the file is copied as it is.
+    awk '/# BEGIN Upload Hardening/{f=1} f && /^RewriteRule \^app\/(uploads|themes)\// && !/NC\]/ {sub(/\[F,L\]/, "[F,L,NC]")} /# END Upload Hardening/{f=0} {print}' "$HTACCESS" >"$HTACCESS.new" && cat "$HTACCESS.new" >"$HTACCESS"
+    rm -f "$HTACCESS.new"
+    echo "Made the Upload Hardening rules case-insensitive (NC) in $HTACCESS"
 fi
 
 # Long-lived caching for the content-hashed Vite output: public/build/assets/ and the self-hosted fonts under

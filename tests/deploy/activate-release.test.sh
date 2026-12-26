@@ -166,8 +166,10 @@ if [ -n "\$f" ]; then echo "EXISTS \$(grep -c 'opcache_reset' "\$f")" >> "$T/cur
 # changes its answer from the second request on (page-css-then).
 case "\$url" in *pkde-fresh-render*)
   # curl -o <file> -w '%{http_code}' [--config -]: the body goes to the file, the status to stdout; the status comes from $T/page-status (default 200), page-fail means 401
-  out=""; cfg=""; a=("\$@")
-  for ((i=0;i<\${#a[@]};i++)); do case "\${a[i]}" in -o) out="\${a[i+1]}";; --config) cfg=1;; esac; done
+  out=""; cfg=""; hdr=""; a=("\$@")
+  for ((i=0;i<\${#a[@]};i++)); do case "\${a[i]}" in -o) out="\${a[i+1]}";; -D) hdr="\${a[i+1]}";; --config) cfg=1;; esac; done
+  # -D <file>: the response headers come from $T/page-headers (none when it is absent)
+  if [ -n "\$hdr" ]; then cat "$T/page-headers" > "\$hdr" 2>/dev/null || : > "\$hdr"; fi
   if [ -n "\$cfg" ]; then echo "GATE-CONFIG-ON-STDIN \$(grep -c '^user = ' /dev/stdin)" >> "$T/curl.log"; fi
   echo "FR-ARGS \${*:1:\$#-1}" >> "$T/curl.log"
   st="\$(cat "$T/page-status" 2>/dev/null)"; st="\${st:-200}"
@@ -577,8 +579,10 @@ cat > "$T/bin/curl" <<STUB
 url="\${@: -1}"
 echo "\$url" >> "$T/curl.log"
 case "\$url" in *pkde-fresh-render*)
-  out=""; cfg=""; a=("\$@")
-  for ((i=0;i<\${#a[@]};i++)); do case "\${a[i]}" in -o) out="\${a[i+1]}";; --config) cfg=1;; esac; done
+  out=""; cfg=""; hdr=""; a=("\$@")
+  for ((i=0;i<\${#a[@]};i++)); do case "\${a[i]}" in -o) out="\${a[i+1]}";; -D) hdr="\${a[i+1]}";; --config) cfg=1;; esac; done
+  # -D <file>: the response headers come from $T/page-headers (none when it is absent)
+  if [ -n "\$hdr" ]; then cat "$T/page-headers" > "\$hdr" 2>/dev/null || : > "\$hdr"; fi
   if [ -n "\$cfg" ]; then echo "GATE-CONFIG-ON-STDIN \$(grep -c '^user = ' /dev/stdin)" >> "$T/gate.log"; fi
   echo "FR-ARGS \${*:1:\$#-1}" >> "$T/gate.log"
   st="\$(cat "$T/page-status" 2>/dev/null)"; st="\${st:-200}"
@@ -746,6 +750,56 @@ mkrelease L1; : > $T/php83.log
 bash $S $BASE L1 2 >$T/s23h.log 2>&1
 check "no shared Acorn storage: the full acorn optimize still runs, and view:cache alone does not" "grep -q 'acorn optimize\$' $T/php83.log && ! grep -q 'acorn view:cache' $T/php83.log"
 rm -f $T/acorn-yes; unset PKDE_TEST_ACORN
+BASE=$OLD_BASE
+
+echo "=== Scenario 24: the Upload Hardening rules match any letter case, also on a block already on a server ==="
+OLD_BASE=$BASE; BASE=$T/deploy/nocase; mkdir -p $BASE/shared; echo "WP_ENV=production" > $BASE/shared/.env
+mkrelease U1
+bash $S $BASE U1 2 >$T/s24a.log 2>&1
+check "a new site's Upload Hardening block has [F,L,NC] on both PHP rules" "[ \$(grep -c '^RewriteRule \^app/\(uploads\|themes\)/.*\[F,L,NC\]\$' $BASE/shared/.htaccess) -eq 2 ]"
+# a site whose block comes from an earlier release: the rules lose their NC; lines the owner added around the block must survive
+sed -i 's/\[F,L,NC\]/[F,L]/' $BASE/shared/.htaccess
+printf '# a hand-edited line before\nHeader set X-Test "kept"\n' >> $BASE/shared/.htaccess
+check "setup: the old block has no NC" "! grep -q 'F,L,NC' $BASE/shared/.htaccess"
+mkrelease U2
+bash $S $BASE U2 2 >$T/s24b.log 2>&1
+check "an old block is upgraded in place: both rules get NC, the announcement is in the log" "[ \$(grep -c 'F,L,NC' $BASE/shared/.htaccess) -eq 2 ] && grep -q 'Made the Upload Hardening rules case-insensitive' $T/s24b.log"
+check "the upgrade touches only those two rules: other [F,L] rules keep their flags, the block stays single, hand-edited lines survive" "[ \$(grep -c 'BEGIN Upload Hardening' $BASE/shared/.htaccess) -eq 1 ] && grep -q '^RewriteRule \^app/mu-plugins/ - \[F,L\]\$' $BASE/shared/.htaccess && grep -q 'Header set X-Test \"kept\"' $BASE/shared/.htaccess"
+mkrelease U3
+bash $S $BASE U3 2 >$T/s24c.log 2>&1
+check "the next release changes nothing and says nothing about it" "! grep -q 'case-insensitive' $T/s24c.log && [ \$(grep -c 'F,L,NC' $BASE/shared/.htaccess) -eq 2 ]"
+BASE=$OLD_BASE
+
+echo "=== Scenario 25: the coming-soon gate is the gate working, not BROKEN SITE; any other 5xx still is ==="
+OLD_BASE=$BASE
+gate5xx() { # <case name> <status> <headers to answer with>: a fresh base per case, so no setting leaks from one case into the next
+  BASE=$T/deploy/gate-$1; mkdir -p $BASE/shared
+  printf 'WP_ENV=production\nWP_HOME=https://example.test/\n' > $BASE/shared/.env
+  printf '%b' "$3" > $T/page-headers; printf '%s' "$2" > $T/page-status
+  mkrelease K1; mkmanifest K1 app-NEW.css
+  bash $S $BASE K1 5 >$T/s25-$1.log 2>&1; echo $?
+}
+rc=$(gate5xx marker 503 'HTTP/1.1 503 Service Unavailable\r\nRetry-After: 86400\r\nX-Pkde-Coming-Soon: 1\r\n\r\n')
+check "503 with the coming-soon marker header: skipped, exit 0, no BROKEN SITE and no retry" "[ $rc -eq 0 ] && grep -q 'skipped: the site is behind the coming-soon gate' $T/s25-marker.log && ! grep -q 'BROKEN SITE' $T/s25-marker.log && ! grep -q 'looking again' $T/s25-marker.log"
+rc=$(gate5xx oldgate 503 'HTTP/1.1 503 Service Unavailable\r\nRetry-After: 86400\r\nX-Robots-Tag: noindex\r\n\r\n')
+check "the gate of an older platform (Retry-After 86400 together with X-Robots-Tag noindex) is recognised" "[ $rc -eq 0 ] && grep -q 'skipped: the site is behind the coming-soon gate' $T/s25-oldgate.log"
+rc=$(gate5xx retryonly 503 'HTTP/1.1 503 Service Unavailable\r\nRetry-After: 86400\r\n\r\n')
+check "a 503 with Retry-After: 86400 ALONE is BROKEN SITE (exit 3)" "[ $rc -eq 3 ] && grep -q 'BROKEN SITE' $T/s25-retryonly.log"
+rc=$(gate5xx maintenance 503 'HTTP/1.1 503 Service Unavailable\r\nRetry-After: 600\r\n\r\n')
+check "WordPress's own maintenance 503 (Retry-After: 600) is BROKEN SITE (exit 3)" "[ $rc -eq 3 ] && grep -q 'BROKEN SITE: the home page of https://example.test answers HTTP 503' $T/s25-maintenance.log"
+rc=$(gate5xx noheaders 503 '')
+check "a 503 with no headers at all is BROKEN SITE (exit 3)" "[ $rc -eq 3 ] && grep -q 'BROKEN SITE' $T/s25-noheaders.log"
+rc=$(gate5xx err500 500 'HTTP/1.1 500 Internal Server Error\r\nX-Pkde-Coming-Soon: 1\r\n\r\n')
+check "a 500 is BROKEN SITE (exit 3) even if a marker header is present" "[ $rc -eq 3 ] && grep -q 'BROKEN SITE' $T/s25-err500.log"
+rm -f $T/page-status $T/page-headers
+BASE=$OLD_BASE
+
+echo "=== Scenario 26: the list of absolute links is complete above 20 entries ==="
+OLD_BASE=$BASE; BASE=$T/deploy/links; mkdir -p $BASE/shared; echo "WP_ENV=production" > $BASE/shared/.env
+mkrelease A1
+for i in $(seq 1 25); do ln -s "/etc/hostname-$i" "$BASE/releases/A1/web/abs-link-$i"; done
+bash $S $BASE A1 2 >$T/s26.log 2>&1
+check "25 absolute links: the warning is printed and lists 20 of them (the first 20)" "grep -q 'WARN: absolute symlinks in the release' $T/s26.log && [ \$(grep -c 'abs-link-' $T/s26.log) -eq 20 ]"
 BASE=$OLD_BASE
 
 echo; echo "RESULT: $pass passed, $fail failed"; exit $fail

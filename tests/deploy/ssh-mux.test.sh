@@ -100,7 +100,7 @@ cp "$REPO_ROOT/bin/deploy/retry.sh" "$T/work/bin/deploy/retry.sh"
 cat > "$T/work/bin/deploy/activate-release.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "activated $*" >> "$(dirname "$0")/activated.log"
-case "$*" in *" post") [ -f "$(dirname "$0")/fail-post" ] && exit 7 ;; esac
+case "$*" in *" post") [ -f "$(dirname "$0")/fail-post" ] && exit 7; [ -f "$(dirname "$0")/exit3-post" ] && exit 3 ;; esac
 exit 0
 EOF
 echo payload > "$T/work/dist/index.php"
@@ -128,6 +128,20 @@ check "the step multiplexes: ControlMaster=auto, ControlPath ~/.ssh/cm-%C, Contr
 touch "$T/server/deploy/fail-post"
 ( cd "$T/work" && bash "$T/step.sh" > "$T/step2.log" 2>&1 ); rc2=$?
 check "a failing post exec only warns: the step still exits 0 and names the command to re-run" "[ $rc2 -eq 0 ] && grep -q '::warning::The post-steps exec failed' '$T/step2.log' && grep -q 'activate-release.sh .* post' '$T/step2.log'"
+
+# exit 3 from the post exec (BROKEN SITE or STALE RELEASE) is the script's own verdict: the run ends RED, says the release IS live and names the step-back command
+rm -f "$T/server/deploy/fail-post"; touch "$T/server/deploy/exit3-post"
+export GITHUB_STEP_SUMMARY="$T/summary3.md"
+( cd "$T/work" && bash "$T/step.sh" > "$T/step3.log" 2>&1 ); rc3=$?
+check "post exec exit 3: the step FAILS (exit 1), says BROKEN or STALE, that the release is live, and names the step-back command" "[ $rc3 -eq 1 ] && grep -q '::error::Release .* is live but the site is BROKEN or STALE' '$T/step3.log' && grep -q 'activate-release.sh .* previous' '$T/step3.log'"
+check "and the run summary has the 'Deploy FAILED' block" "grep -q 'Deploy FAILED: broken site or stale release' '$T/summary3.md'"
+rm -f "$T/server/deploy/exit3-post"
+
+# the missing-host-key message names the real secret: PROD_ on main, STAGING_ elsewhere
+( cd "$T/work" && REQUIRE_PINNED_HOST_KEY=true GITHUB_REF=refs/heads/main bash "$T/step.sh" > "$T/step4.log" 2>&1 ); rc4=$?
+check "require-pinned-host-key without a secret on main: exit 1 and the message names PROD_SSH_KNOWN_HOSTS" "[ $rc4 -eq 1 ] && grep -q 'No PROD_SSH_KNOWN_HOSTS secret' '$T/step4.log'"
+( cd "$T/work" && REQUIRE_PINNED_HOST_KEY=true GITHUB_REF=refs/heads/develop bash "$T/step.sh" > "$T/step5.log" 2>&1 ); rc5=$?
+check "on develop the message names STAGING_SSH_KNOWN_HOSTS" "[ $rc5 -eq 1 ] && grep -q 'No STAGING_SSH_KNOWN_HOSTS secret' '$T/step5.log'"
 
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

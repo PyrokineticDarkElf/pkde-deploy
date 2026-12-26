@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026.11.27.7
+
+**A small safety release: the Upload Hardening rules match any letter case, a broken or stale release ends the run red, and the coming-soon gate is not mistaken for a broken site.** **Adopt:** every site, with its next deploy (pwap first, it has the coming-soon page): bump the package to this tag, nothing else changes. A site behind the coming-soon gate on an older platform is recognised by its two headers (see below); the platform's marker header is recognised on any platform.
+- **Upload Hardening:** both rules carry `NC` (any letter case), and a block written by an earlier release is upgraded in place on the next activation (only those two lines change; the log says "Made the Upload Hardening rules case-insensitive (NC)" once, and a second run changes nothing).
+- **A broken or stale release ends the run red:** exit 3 from the post steps (the fresh render check found the home page answering 5xx, or the web PHP still serving the previous release) gives `::error::`, a "Deploy FAILED" block in the run summary and a failed job; the message says the release IS live and names the step-back command (`activate-release.sh <base> previous`). Any other post failure stays a warning.
+- **The coming-soon gate is not a broken site (ships together with the red run):** a 503 that carries the coming-soon marker header (`X-Pkde-Coming-Soon`), or the earlier platform's pair `Retry-After: 86400` with `X-Robots-Tag: noindex`, is skipped by the fresh render check. `Retry-After: 86400` alone is not enough, and neither is any other 503 or a 500.
+- **A 40-minute limit on the deploy job** (`timeout-minutes: 40`).
+- The list of absolute links that the activation warns about is no longer lost above 20 entries; the missing host key message names the real secret (`PROD_SSH_KNOWN_HOSTS` on main, `STAGING_SSH_KNOWN_HOSTS` elsewhere).
+- Tests: the activation test covers the new and the upgraded block (a second run changes nothing, hand-edited lines survive), the gate cases above, a 500 and 25 absolute links; `ssh-mux.test.sh` covers exit 3 (the step fails, summary written) and the secret name. The previous scripts fail them.
+- Nothing else is in this tag: it is 2026.11.27.6 plus this.
+
 ## 2026.11.27.6
 
 **The artifact check accepts both layouts of pkde/platform.** The merged platform (2026.12.23 and later) keeps the staging mail guard at `modules/mail/staging-mail-guard.php` and private-usernames at `modules/user-privacy/private-usernames/private-usernames.php`; the check required the old paths (`modules/staging-mail-guard.php`, `modules/private-usernames/private-usernames.php`), so a site on this workflow that took the new platform stopped at "artifact is missing". **Adopt:** every site that takes pkde-platform 2026.12.23 or later while calling this workflow (the new platform needs pkde-deploy 2026.11.27.6 or later); sites adopt this tag, not 2026.11.27.5.
